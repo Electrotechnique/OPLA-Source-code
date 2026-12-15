@@ -168,6 +168,7 @@ void testFileIO(fs::FS &fs, const char * path){
 }
 
 static uint8_t NamesLoadOk = 0;                         // At 1 when tabname can be written back to Names.txt
+static uint8_t SoundApplied = 0;                        // At 1 once a sound has been applied to the synth
 static uint8_t NameFileBuf[SDCARD_NAME_FILE_MAX];       // Names.txt read/write buffer (internal RAM, off the task stacks)
 
 /***************************************************/
@@ -394,7 +395,11 @@ static WorkSound rdWS;
     if(rd!=sz)
     {
         Serial.printf("Load sound %d FAILED: %s read %d of %d bytes\n",snd,path,(int)rd,sz);
-        return;
+        // WS holds converted values once applied: applying it again would convert it twice
+        if(SoundApplied)
+            return;
+        // First load at boot: apply the current WS as before, so the synth is set up
+        memcpy((uint8_t*)&rdWS,(uint8_t*)&WS,sz);
     }
 
     Delay_Reset();
@@ -439,6 +444,7 @@ static WorkSound rdWS;
         }
     }
     IsLoadSound = 0;
+    SoundApplied = 1;
     // To overwrite the max poly if delay =0
     Fct_Ch_DlAmount(WS.DelayAmount);
 
@@ -462,11 +468,14 @@ static WorkSound rdWS;
         Nextion_Send(messnex);
     }
 
-    // Write the sound number in a file
-    sprintf(path,"/sound/last.lst");
-    file = SD_MMC.open(path,"wb");
-    wr=file.write((uint8_t*)&snd,1);
-    file.close();    
+    // Write the sound number in a file (only a sound that was read)
+    if(rd==sz)
+    {
+        sprintf(path,"/sound/last.lst");
+        file = SD_MMC.open(path,"wb");
+        wr=file.write((uint8_t*)&snd,1);
+        file.close();
+    }
    
        
 }
