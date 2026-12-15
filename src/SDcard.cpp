@@ -382,19 +382,29 @@ unsigned int sz=sizeof(WorkSound);
 int val;
 int valrd;
 size_t rd=0;
+size_t want=0;
+uint8_t loaded;
 static WorkSound rdWS;
 
-    // Read the sound first: a missing or short file changes nothing
+    // Read the sound first: a missing file or a failed read changes nothing
     sprintf(path,"/sound/%d.snd",snd);
     File file = SD_MMC.open(path,"rb");
     if(file)
     {
-        rd=file.read((uint8_t*)&rdWS,sz);
+        // Sounds saved by older versions are shorter (fewer Reserved):
+        // the part not in the file keeps its current value, as before
+        memcpy((uint8_t*)&rdWS,(uint8_t*)&WS,sz);
+        want=file.size();
+        if(want>sz)
+            want=sz;
+        if(want>0)
+            rd=file.read((uint8_t*)&rdWS,want);
         file.close();
     }
-    if(rd!=sz)
+    loaded = (want>0 && rd==want);
+    if(!loaded)
     {
-        Serial.printf("Load sound %d FAILED: %s read %d of %d bytes\n",snd,path,(int)rd,sz);
+        Serial.printf("Load sound %d FAILED: %s read %d of %d bytes\n",snd,path,(int)rd,(int)want);
         // WS holds converted values once applied: applying it again would convert it twice
         if(SoundApplied)
             return;
@@ -469,7 +479,7 @@ static WorkSound rdWS;
     }
 
     // Write the sound number in a file (only a sound that was read)
-    if(rd==sz)
+    if(loaded)
     {
         sprintf(path,"/sound/last.lst");
         file = SD_MMC.open(path,"wb");
