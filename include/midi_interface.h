@@ -189,6 +189,12 @@
 #define MAXPOT	    127
 #define NORM127MUL	0.0078740157f
 
+// MIDI IN indicator in the Nextion status box (page0.b2)
+#define MIDI_IN_SHOW_MS     300         // Shown until this long after the last MIDI byte
+#define MIDI_IN_DRAW_MS     100         // At most one status box update per period
+extern uint32_t MidiInTime;             // millis() of the last MIDI byte (not clock or active sensing)
+extern uint8_t  MidiInCh;               // Channel 1-16 of the last channel message, 0 none yet
+
 MIDI_EXTRN void IRAM_ATTR ChangePot(uint8_t cc,int16_t va);
 MIDI_EXTRN void ChangePage(uint8_t cc);
 MIDI_EXTRN void Midi_Dump();

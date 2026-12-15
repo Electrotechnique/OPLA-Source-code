@@ -201,6 +201,22 @@ void IRAM_ATTR onTimer1ms()
     }
 }
 
+/***************************************************/
+/* Status box page0.b2: SD card, codec, version    */
+/* and the MIDI IN channel (ch 0: not shown)       */
+/*                                                 */
+/***************************************************/
+static char StatusBox[40];
+
+void PrintStatusBox(uint8_t ch)
+{
+    if(ch)
+        snprintf(messnex,sizeof(messnex),"page0.b2.txt=%c%s MIDI %02d%c",0x22,StatusBox,ch,0x22);
+    else
+        snprintf(messnex,sizeof(messnex),"page0.b2.txt=%c%s%c",0x22,StatusBox,0x22);
+    Nextion_Send(messnex);
+}
+
 void CoreTask0( void *parameter )
 {
     while (true)
@@ -504,15 +520,11 @@ char AffVersion[30]="V17 181122";
     sprintf(messnex,"page0.b2.txt_maxl=80");
     Nextion_Send(messnex);
 
-    if(sdcard)
+    snprintf(StatusBox,sizeof(StatusBox),">SDCARD %s %s%c%c>%s",sdcard?"HS":"OK",AffCodec,0x0D,0x0A,AffVersion);
+    PrintStatusBox(0);
+
+    if(!sdcard)
     {
-        sprintf(messnex,"page0.b2.txt=%c>SDCARD HS %s%c%c>%s%c",0x22,AffCodec,0x0D,0x0A,AffVersion,0x22);
-        Nextion_Send(messnex);
-    }
-    else
-    {
-        sprintf(messnex,"page0.b2.txt=%c>SDCARD OK %s%c%c>%s%c",0x22,AffCodec,0x0D,0x0A,AffVersion,0x22);
-        Nextion_Send(messnex);
         // Load all the names in the memory
         SDCard_LoadSndName();
         // Send 10 first names to the Nextion screen
@@ -611,6 +623,17 @@ static uint8_t onetime;
         BacklightState=BACKLIGHT_ON;
         sprintf(messnex,"dim=%d",BACKLIGHT_VAL_MAX);
         Nextion_Send(messnex);
+    }
+
+    // MIDI IN indicator: show the channel while MIDI arrives, redraw only on a change
+    static uint8_t MidiInShown=0;
+    static uint32_t MidiInDrawTime=0;
+    uint8_t midich = (millis()-MidiInTime<MIDI_IN_SHOW_MS) ? MidiInCh : 0;
+    if(midich!=MidiInShown && millis()-MidiInDrawTime>=MIDI_IN_DRAW_MS)
+    {
+        MidiInShown=midich;
+        MidiInDrawTime=millis();
+        PrintStatusBox(midich);
     }
 
     // ARP Wait xms to all key on 

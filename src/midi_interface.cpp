@@ -18,6 +18,10 @@
 
 /* constant to normalize midi value to 0.0 - 1.0f */
 #define NORM127MUL	0.007874f7
+
+uint32_t MidiInTime=0;                  // MIDI IN indicator, see midi_interface.h
+uint8_t  MidiInCh=0;
+
 /***************************************************/
 /*                                                 */
 /*                                                 */
@@ -154,8 +158,6 @@ uint8_t n=0;
             if(n>MonoIndexNote)
 		        MonoIndexNote++;
             //Midi_NotePrint(1,note,vel);
-            sprintf(messnex,"page0.b2.txt=%c%d%c",0x22,MonoCptNote,0x22);
-            Nextion_Send(messnex);
         }
     }
     //Serial.printf("--MonoCptNote  ON= %d Index %d\n",MonoCptNote,MonoIndexNote);                    
@@ -266,9 +268,7 @@ uint8_t offnumber;
                 
             }
         }
-        //Serial.printf("--MonoCptNote OFF= %d Index %d\n",MonoCptNote,MonoIndexNote);                    
-        sprintf(messnex,"page0.b2.txt=%c%d%c",0x22,MonoCptNote,0x22);
-        Nextion_Send(messnex);
+        //Serial.printf("--MonoCptNote OFF= %d Index %d\n",MonoCptNote,MonoIndexNote);
         if(MonoCptNote==0 && MonoIndexNote==0)
         {
             Serial.printf("--KILL ALL NOTE\n");                    
@@ -643,7 +643,12 @@ void Midi_Process()
         BacklightDelay=0;
         if(BacklightState==BACKLIGHT_OFF)
             BacklightAskStateOn=1;
-        
+
+        // MIDI IN indicator: any channel, the status byte gives the channel
+        MidiInTime=millis();
+        if(incomingByte & 0x80)
+            MidiInCh=(incomingByte & 0x0F)+1;
+
         if(incomingByte & 0x80)
         {
             Msg=incomingByte & 0xF0;
