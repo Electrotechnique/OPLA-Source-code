@@ -808,8 +808,15 @@ static uint8_t init_snd=0;
 
         // N Name sound
         case 0x4E:
-        Nextion_Mess[3+9] = 0; // Filter extra char
-		strcpy((char*)SndName,&Nextion_Mess[3]);
+        // Copy only the name: it ends at the 0xF5 end of frame or a NUL,
+        // the rest of the buffer holds old bytes from earlier frames
+        memset(SndName,0,SDCARD_NAME_SIZE);
+        for(uint8_t i=0;i<SDCARD_NAME_LEN && 3+i<(int)sizeof(Nextion_Mess);i++)
+        {
+            if(Nextion_Mess[3+i]==0x00 || (uint8_t)Nextion_Mess[3+i]==0xF5)
+                break;
+            SndName[i]=Nextion_Mess[3+i];
+        }
         Serial.printf("Name %s\n",SndName);
         // Set the name to the memory
         SDCard_WriteSndName(CurrentSound+SoundNameInc10*10);

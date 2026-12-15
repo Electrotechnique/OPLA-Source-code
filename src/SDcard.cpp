@@ -167,6 +167,82 @@ void testFileIO(fs::FS &fs, const char * path){
     file.close();
 }
 
+static uint8_t NamesLoadOk = 0;                         // At 1 when tabname can be written back to Names.txt
+static uint8_t NameFileBuf[SDCARD_NAME_FILE_MAX];       // Names.txt read/write buffer (internal RAM, off the task stacks)
+
+/***************************************************/
+/* Build one Names.txt record from src             */
+/* SDCARD_NAME_LEN printable chars padded with     */
+/* spaces, then CR LF. src stops at NUL, CR or LF. */
+/* src NULL gives a blank name                     */
+/***************************************************/
+static void SDCard_SetNameRecord(uint8_t *rec,const uint8_t *src,uint16_t len)
+{
+uint8_t c;
+
+    if(src==NULL)
+        len=0;
+    for(uint8_t i=0;i<SDCARD_NAME_LEN;i++)
+    {
+        c=' ';
+        if(i<len)
+        {
+            c=src[i];
+            if(c==0x00 || c==0x0D || c==0x0A)
+            {
+                // End of the name
+                len=i;
+                c=' ';
+            }
+            else if(c<0x20 || c>0x7E || c==0x22)
+            {
+                // Not printable, or a quote that would break the Nextion command
+                c=' ';
+            }
+        }
+        rec[i]=c;
+    }
+    rec[SDCARD_NAME_LEN]=0x0D;
+    rec[SDCARD_NAME_LEN+1]=0x0A;
+}
+
+/***************************************************/
+/* Set all the names to blank                      */
+/*                                                 */
+/*                                                 */
+/***************************************************/
+static void SDCard_ClearSndName()
+{
+    for(uint8_t n=0;n<SDCARD_NAX_NAME;n++)
+        SDCard_SetNameRecord(tabname+n*SDCARD_NAME_SIZE,NULL,0);
+}
+
+/***************************************************/
+/* Read back a small file and compare it           */
+/* Catches a card that mounts but then cannot      */
+/* transfer data                                   */
+/***************************************************/
+static uint8_t SDCard_ReadBack(const char *path,const char *expect)
+{
+char buf[32];
+size_t len=strlen(expect);
+size_t rd=0;
+
+    File file = SD_MMC.open(path,"rb");
+    if(file)
+    {
+        rd=file.read((uint8_t*)buf,len);
+        file.close();
+    }
+    if(rd==len && memcmp(buf,expect,len)==0)
+    {
+        Serial.printf("SD card read back OK\n");
+        return(1);
+    }
+    Serial.printf("SD card read back FAILED: card not reliable, names not loaded\n");
+    return(0);
+}
+
 /***************************************************/
 /*                                                 */
 /*                                                 */
@@ -174,6 +250,19 @@ void testFileIO(fs::FS &fs, const char * path){
 /***************************************************/
 uint8_t SDCard_Init(void)
 {
+    // Names memory, blank until Names.txt is loaded
+    // (allocated first: the names are used even without a card)
+    tabname = (uint8_t*)ps_malloc(SDCARD_TAB_NAME);
+    if (tabname == NULL)
+    {
+        Serial.printf("No more heap memory!\n");
+        while(1);
+    }
+    SDCard_ClearSndName();
+    Serial.printf("---- AFTER PS_MALLOC NAME SOUNDS----\n");
+    Serial.printf("Total PSRAM: %d\n", ESP.getPsramSize());
+    Serial.printf("Free PSRAM: %d\n", ESP.getFreePsram());
+
     // 1 bit mode OK
     /*
     pinMode(2, INPUT_PULLUP);
@@ -229,16 +318,10 @@ uint8_t cardType = SD_MMC.cardType();
 
     Serial.printf("Total space: %lluMB\n", SD_MMC.totalBytes() / (1024 * 1024));
     Serial.printf("Used space: %lluMB\n", SD_MMC.usedBytes() / (1024 * 1024));
-    
-    tabname = (uint8_t*)ps_malloc(SDCARD_TAB_NAME);
-    if (tabname == NULL)
-    {
-        Serial.printf("No more heap memory!\n");
-        while(1);
-    }
-    Serial.printf("---- AFTER PS_MALLOC NAME SOUNDS----\n");
-    Serial.printf("Total PSRAM: %d\n", ESP.getPsramSize());
-    Serial.printf("Free PSRAM: %d\n", ESP.getFreePsram());    
+
+    // A card that cannot read back what was just written is reported as failed (SDCARD HS)
+    if(!SDCard_ReadBack("/sound/hello.txt","Hello World!\n"))
+        return(1);
 
     return(0);
 }
@@ -295,8 +378,24 @@ void SDCard_LoadSound(uint8_t snd,uint8_t source)
 uint16_t wr;
 char path[30];
 unsigned int sz=sizeof(WorkSound);
-int val;   
+int val;
 int valrd;
+size_t rd=0;
+static WorkSound rdWS;
+
+    // Read the sound first: a missing or short file changes nothing
+    sprintf(path,"/sound/%d.snd",snd);
+    File file = SD_MMC.open(path,"rb");
+    if(file)
+    {
+        rd=file.read((uint8_t*)&rdWS,sz);
+        file.close();
+    }
+    if(rd!=sz)
+    {
+        Serial.printf("Load sound %d FAILED: %s read %d of %d bytes\n",snd,path,(int)rd,sz);
+        return;
+    }
 
     Delay_Reset();
 
@@ -316,10 +415,7 @@ int valrd;
     // Set the page
     //SDCard_Display10SndName();
 
-    sprintf(path,"/sound/%d.snd",snd);
-    File file = SD_MMC.open(path,"rb");
-    wr=file.read((uint8_t*)&WS,sz);
-    file.close();    
+    memcpy((uint8_t*)&WS,(uint8_t*)&rdWS,sz);
     Serial.printf("Load sound %d\n",snd);
 
     IsLoadSound = 1;
@@ -384,14 +480,19 @@ int valrd;
 void SDCard_LoadLastSound()
 {
     char path[30];
-    uint16_t wr;
-    uint8_t snd;
+    uint8_t snd=0;
 
     // Read the sound number in a file
     sprintf(path,"/sound/last.lst");
     File file = SD_MMC.open(path,"rb");
-    wr=file.read((uint8_t*)&snd,1);
-    file.close();   
+    if(file)
+    {
+        if(file.read((uint8_t*)&snd,1)!=1)
+            snd=0;
+        file.close();
+    }
+    if(snd>=SDCARD_NAX_NAME)
+        snd=0;
 
     SDCard_LoadSound(snd,1);
 }
@@ -501,11 +602,17 @@ void SDCard_LoadBackDelay()
 /***************************************************/
 void SDCard_ReadSndName(uint8_t s)
 {
-uint8_t* ptname; 
+uint8_t* ptname;
 
+    memset(SndName,0,SDCARD_NAME_SIZE);
+    if(s>=SDCARD_NAX_NAME)
+    {
+        // No name slot (the init sound is number 200)
+        memset(SndName,' ',SDCARD_NAME_LEN);
+        return;
+    }
     ptname = tabname+s*SDCARD_NAME_SIZE;
-    memcpy(SndName,ptname,SDCARD_NAME_SIZE);
-    SndName[SDCARD_NAME_SIZE-2]=0x00;
+    memcpy(SndName,ptname,SDCARD_NAME_LEN);
 }
 
 /***************************************************/
@@ -515,10 +622,14 @@ uint8_t* ptname;
 /***************************************************/
 void SDCard_WriteSndName(uint8_t s)
 {
-uint8_t* ptname; 
+uint8_t* ptname;
 
+    if(s>=SDCARD_NAX_NAME)
+        return;
+    // Store the name as a clean record (SndName can hold old chars after its NUL)
     ptname = tabname+s*SDCARD_NAME_SIZE;
-    memcpy(ptname,SndName,SDCARD_NAME_SIZE);
+    SDCard_SetNameRecord(ptname,SndName,SDCARD_NAME_SIZE);
+    SDCard_ReadSndName(s);
     Serial.printf("New Name %s\r\n",SndName);
 
 }
@@ -531,26 +642,67 @@ uint8_t* ptname;
 void SDCard_LoadSndName()
 {
 char path[30];
-uint8_t ret;
-uint16_t rd;
+size_t size;
+size_t rd=0;
+uint16_t start,n,j;
 
     // 38 37 36 35 34 33 32 31 0D 0A -> 87654321 + CR + LF
-    // seek from the beginning of the file
+    // Names start blank: a name not found in the file stays blank
+    NamesLoadOk = 0;
+    SDCard_ClearSndName();
 
     sprintf(path,"/sound/Names.txt");
     File file = SD_MMC.open(path,"rb");
+    if(!file)
+    {
+        // No file yet: the first rename creates it
+        Serial.printf("No %s, names are blank\n",path);
+        NamesLoadOk = 1;
+        return;
+    }
 
-    // read all the names and store them in the memory
-    rd=file.read(tabname,SDCARD_TAB_NAME);
-    
-    for(uint8_t n=0;n<20;n++)
+    // Read the whole file
+    size = file.size();
+    if(size>SDCARD_NAME_FILE_MAX)
+        size=SDCARD_NAME_FILE_MAX;
+    if(size>0)
+        rd=file.read(NameFileBuf,size);
+    file.close();
+    if(rd!=size)
+    {
+        // Keep blank names, and never write them back over the file
+        Serial.printf("Load %s FAILED: read %d of %d bytes, names not saved until reboot\n",path,(int)rd,(int)size);
+        return;
+    }
+
+    if(size==SDCARD_TAB_NAME)
+    {
+        // File written by the synth: fixed records of SDCARD_NAME_SIZE bytes
+        for(n=0;n<SDCARD_NAX_NAME;n++)
+            SDCard_SetNameRecord(tabname+n*SDCARD_NAME_SIZE,NameFileBuf+n*SDCARD_NAME_SIZE,SDCARD_NAME_LEN);
+    }
+    else
+    {
+        // File edited on a computer: one name per line
+        start=0;
+        n=0;
+        for(j=0;j<=size && n<SDCARD_NAX_NAME;j++)
+        {
+            if(j==size || NameFileBuf[j]==0x0A)
+            {
+                if(j>start || j<size)
+                    SDCard_SetNameRecord(tabname+(n++)*SDCARD_NAME_SIZE,NameFileBuf+start,j-start);
+                start=j+1;
+            }
+        }
+    }
+    NamesLoadOk = 1;
+
+    for(n=0;n<20;n++)
     {
         SDCard_ReadSndName(n);
-        Serial.printf("File Name %03d %s\n",n,SndName);        
-
+        Serial.printf("File Name %03d %s\n",n,SndName);
     }
-    
-    file.close();    
 }
 
 /***************************************************/
@@ -561,22 +713,28 @@ uint16_t rd;
 void SDCard_SaveSndName()
 {
 char path[30];
-uint8_t ret;
-uint16_t wr;
-uint8_t* pt;
+size_t wr;
 
     // 38 37 36 35 34 33 32 31 0D 0A -> 87654321 + CR + LF
-    // seek from the beginning of the file
-    
+    if(!NamesLoadOk)
+    {
+        // The names in memory did not come from the file: keep the file as it is
+        Serial.printf("Names.txt NOT saved: names were not loaded from the card\n");
+        return;
+    }
+
     sprintf(path,"/sound/Names.txt");
     File file = SD_MMC.open(path,"wb");
-    pt=tabname;
-    for(uint16_t j=0;j<SDCARD_TAB_NAME;j++)
+    if(!file)
     {
-        wr=file.printf("%c",*pt);
-        pt++;
+        Serial.printf("Save %s FAILED: cannot open\n",path);
+        return;
     }
-    file.close();    
+    memcpy(NameFileBuf,tabname,SDCARD_TAB_NAME);
+    wr=file.write(NameFileBuf,SDCARD_TAB_NAME);
+    file.close();
+    if(wr!=SDCARD_TAB_NAME)
+        Serial.printf("Save %s FAILED: wrote %d of %d bytes\n",path,(int)wr,SDCARD_TAB_NAME);
 }
 
 /***************************************************/
@@ -602,9 +760,10 @@ void SDCard_Display10SndName()
 /***************************************************/
 void SDCard_LoadWave(uint8_t bk,uint8_t wa)
 {
-char path[30];   
-uint16_t rd,j; 
-uint8_t tabspl[1024*2];
+char path[30];
+size_t rd=0;
+uint16_t j;
+uint8_t tabspl[WAVEFORM_CNT*2];
 int16_t tmp16;
 uint8_t *pt;
 
@@ -612,18 +771,26 @@ uint8_t *pt;
     pt = &tabspl[0];
     sprintf(path,"/AKWF/%03d/%03d.raw",bk,wa);
     File file = SD_MMC.open(path,"rb");
-    rd=file.read(pt,1024*2);
-    Serial.printf("File read %s data %d\n",path,rd);
+    if(file)
+    {
+        rd=file.read(pt,WAVEFORM_CNT*2);
+        file.close();
+    }
+    Serial.printf("File read %s data %d\n",path,(int)rd);
+    if(rd!=WAVEFORM_CNT*2)
+    {
+        // Keep the previous waveform rather than play uninitialised memory
+        Serial.printf("Load wave FAILED\n");
+        return;
+    }
     j=0;
     for (int i = 0; i < WAVEFORM_CNT; i++)
     {
         tmp16 = tabspl[j+1]<<8;
         tmp16 +=tabspl[j];
         waveAKWF[i] = (float)(tmp16)/32768.0f;
-        waveAKWF[i+WAVEFORM_CNT/2] = waveAKWF[i];
         j+=2;
     }
-    file.close();    
 }
 
 

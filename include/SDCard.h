@@ -7,10 +7,14 @@
 #define SDCARD_EXTRN extern
 #endif
 
+// Names.txt holds SDCARD_NAX_NAME records of SDCARD_NAME_SIZE bytes:
+// SDCARD_NAME_LEN characters padded with spaces, then CR LF
 #define SDCARD_NAX_NAME   100
 #define SDCARD_NAME_SIZE   10
+#define SDCARD_NAME_LEN     8
 
-#define SDCARD_TAB_NAME     SDCARD_NAX_NAME*SDCARD_NAME_SIZE
+#define SDCARD_TAB_NAME     (SDCARD_NAX_NAME*SDCARD_NAME_SIZE)
+#define SDCARD_NAME_FILE_MAX    2048                                   // Biggest Names.txt read (a file edited on a PC can have longer lines)
 
 SDCARD_EXTRN uint8_t trigloadwave;
 SDCARD_EXTRN uint16_t Cptloadwave;
