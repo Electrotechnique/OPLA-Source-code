@@ -601,6 +601,135 @@ void Midi_Setup()
 }
 
 //#define DUMP_SERIAL2_TO_SERIAL
+
+// One MIDI input: each keeps its own running status
+typedef struct
+{
+    uint32_t wd;            // Watchdog to avoid getting stuck by incomplete or wrong data
+    uint8_t  msg[3];
+    uint8_t  index;
+    uint8_t  len;
+    uint8_t  ch;            // Channel of the last status byte (0-15)
+    uint8_t  sysex;         // At 1 inside a SysEx: data bytes are skipped
+}MidiParser;
+
+static MidiParser MidiDin = {0,{0,0,0},0,3,0,0};     // DIN socket (Serial2)
+static MidiParser MidiUsb = {0,{0,0,0},0,3,0,0};     // USB serial port (Serial), from a MIDI-serial bridge on a computer
+
+#define MIDI_USB_MAX_BYTES  4                           // Bytes read from the USB serial port per call
+
+/***************************************************/
+/* Parse one MIDI byte from one input              */
+/*                                                 */
+/*                                                 */
+/***************************************************/
+static void Midi_ParseByte(MidiParser *p,uint8_t incomingByte)
+{
+    /* System or real time messages */
+    if ((incomingByte >= 0xF0))
+    {
+        // SysEx start, end and system common: skip SysEx data without blocking
+        if(incomingByte < 0xF8)
+            p->sysex = (incomingByte == MIDI_SYSTEM_EXCLUSIVE);
+        // Active sensing and time clock
+        if(incomingByte!=0xFE && incomingByte!=0xF8)
+            p->msg[0]=0xFF;
+        if(incomingByte != MIDI_SYSTEM_EXCLUSIVE)
+            HandleRealTimeMsg(incomingByte);
+        return;
+    }
+
+    if(p->sysex)
+    {
+        // SysEx data, or a channel status byte that ends the SysEx
+        if(!(incomingByte & 0x80))
+            return;
+        p->sysex=0;
+    }
+
+    BacklightDelay=0;
+    if(BacklightState==BACKLIGHT_OFF)
+        BacklightAskStateOn=1;
+
+    // MIDI IN indicator: any channel, the status byte gives the channel
+    MidiInTime=millis();
+    if(incomingByte & 0x80)
+        MidiInCh=(incomingByte & 0x0F)+1;
+
+    if(incomingByte & 0x80)
+    {
+        p->ch=incomingByte & 0x0F;
+        
+        if((p->ch+1)!=MidiRx)
+        {
+            p->index=-1;
+            return;
+        }
+        p->index=0;
+        switch(incomingByte & 0xF0)
+        {
+            case 0xD0:
+            case 0xC0:
+            p->len=2;
+            break;
+            
+            case 0x80:
+            case 0xB0:
+            case 0x90:
+            case 0xE0:
+            p->len=3;
+            break;
+        }
+    }
+
+    if((p->ch+1)!=MidiRx)
+    {
+        return;
+    }
+
+    if (p->index == 0)
+    {
+        if ((incomingByte & 0x80) != 0x80)
+        {
+            p->index = 1;
+        }
+    }
+
+    p->msg[p->index] = incomingByte;
+    p->index += 1;
+
+    if (p->len==2 && p->index >= 2)
+    {
+        HandleByteMsg(p->msg);
+        p->index = 0;
+    }
+    if (p->len==3 && p->index >= 3)
+    {
+        #ifdef DUMP_SERIAL2_TO_SERIAL
+        Serial.printf(">%02x %02x %02x\n", p->msg[0], p->msg[1], p->msg[2]);
+        #endif
+        HandleShortMsg(p->msg);
+        p->index = 0;
+    }
+}
+
+/***************************************************/
+/* No byte: drop an incomplete message after a     */
+/* while                                           */
+/*                                                 */
+/***************************************************/
+static void Midi_Watchdog(MidiParser *p)
+{
+    if (p->index > 0)
+    {
+        p->wd++;
+        if (p->wd == 0xFFF)
+        {
+            p->index = 0;
+        }
+    }
+}
+
 /***************************************************/
 /*                                                 */
 /*                                                 */
@@ -608,120 +737,32 @@ void Midi_Setup()
 /***************************************************/
 void Midi_Process()
 {
-    /*
-     * watchdog to avoid getting stuck by receiving incomplete or wrong data
-     */
-    static uint32_t inMsgWd = 0;
-    static uint8_t inMsg[3];
-    static uint8_t inMsgIndex = 0;
-    static uint8_t lenMsg=3;
-    static uint8_t Msg;
-    static uint8_t mrx;
-
-    //Choose Serial1 or Serial2 as required
-
+    // DIN socket
     if (Serial2.available())
     {
         uint8_t incomingByte = Serial2.read();
-
-        
         #ifdef DUMP_SERIAL2_TO_SERIAL 
         if(incomingByte != 0xFE)
             Serial.printf("%02x\n", incomingByte);
         #endif
-
-        /* System or real time messages */
-        if ((incomingByte >= 0xF0))
-        {
-            // Active sensing and time clock
-            if(incomingByte!=0xFE && incomingByte!=0xF8)
-                inMsg[0]=0xFF;
-            HandleRealTimeMsg(incomingByte);
-            return;
-        }
-
-        BacklightDelay=0;
-        if(BacklightState==BACKLIGHT_OFF)
-            BacklightAskStateOn=1;
-
-        // MIDI IN indicator: any channel, the status byte gives the channel
-        MidiInTime=millis();
-        if(incomingByte & 0x80)
-            MidiInCh=(incomingByte & 0x0F)+1;
-
-        if(incomingByte & 0x80)
-        {
-            Msg=incomingByte & 0xF0;
-            
-            mrx=incomingByte & 0x0F;
-            
-            if((mrx+1)!=MidiRx)
-            {
-                inMsgIndex=-1;
-                return;
-            }
-            inMsgIndex=0;
-            switch(Msg)
-            {
-                case 0xD0:
-                case 0xC0:
-                lenMsg=2;
-                break;
-                
-                case 0x80:
-                case 0xB0:
-                case 0x90:
-                case 0xE0:
-                lenMsg=3;
-                break;
-            }
-        }
-
-        if((mrx+1)!=MidiRx)
-        {
-            return;
-        }
-
-        if (inMsgIndex == 0)
-        {
-            if ((incomingByte & 0x80) != 0x80)
-            {
-                inMsgIndex = 1;
-            }
-        }
-
-        inMsg[inMsgIndex] = incomingByte;
-        inMsgIndex += 1;
-
-        if (lenMsg==2 && inMsgIndex >= 2)
-        {
-            HandleByteMsg(inMsg);
-            inMsgIndex = 0;
-        }
-        if (lenMsg==3 && inMsgIndex >= 3)
-        {
-            #ifdef DUMP_SERIAL2_TO_SERIAL
-            Serial.printf(">%02x %02x %02x\n", inMsg[0], inMsg[1], inMsg[2]);
-            #endif
-            HandleShortMsg(inMsg);
-            inMsgIndex = 0;
-        }
-        /*
-         * reset watchdog to allow new bytes to be received
-         */
-        inMsgWd = 0;
+        Midi_ParseByte(&MidiDin,incomingByte);
+        MidiDin.wd = 0;
     }
     else
     {
-        if (inMsgIndex > 0)
-        {
-            inMsgWd++;
-            if (inMsgWd == 0xFFF)
-            {
-                inMsgIndex = 0;
-            }
-        }
+        Midi_Watchdog(&MidiDin);
     }
 
+    // USB serial port: MIDI from a MIDI-serial bridge on a computer (115200 baud)
+    if (Serial.available())
+    {
+        for(uint8_t n=0;n<MIDI_USB_MAX_BYTES && Serial.available();n++)
+            Midi_ParseByte(&MidiUsb,Serial.read());
+        MidiUsb.wd = 0;
+    }
+    else
+    {
+        Midi_Watchdog(&MidiUsb);
+    }
 }
 
